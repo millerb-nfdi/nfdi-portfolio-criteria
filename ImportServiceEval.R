@@ -4,11 +4,11 @@ library(purrr)
 library(stringr)
 library(readxl)
 library(lubridate)
-
+library(readr)
 
 # Script to read in consortia evaluations of the NFDI portfolio criteria.
 # Expects one Excel-File per service (filename structure see below)
-# Expects criteria-hierarchy as in document subnitted to Consortia Assembly on 2026-10-09
+# Expects criteria-hierarchy as in document submitted to Consortia Assembly on 2026-10-09
 
 # Builds on Excel-/ Google Sheets Template by C. Schmidt (NFDI4BioImage)
 
@@ -27,14 +27,16 @@ library(lubridate)
 # Service names may therefore contain hyphens; consortium names may not.
 
 filename_pattern <- paste0(
-  "^([^-]+)-([^-]+)-(.+)",
-  "-NFDI_Diensteportfolio*",
+  "^([^_]+)_",             # consortium_name: up to the first underscore
+  "(.+)_",                 # category_name: may contain underscores (greedy)
+  "([^_]+)",               # service_name: last token before the NFDI marker
+  "_NFDI",
   ".*\\.(?:xlsx|xlsm|xls)$"
 )
 
 
-#input_dir <- "path/to/excel/files"
-input_dir <- getwd()
+input_dir <- "C:/Users/millerbd/GESIS-Box/KonsortSWD/NFDI e.V/Portfolio/Portfolio-Criteria-Evaluation/standardized_nachzuegler"
+#input_dir <- getwd()
 
 
 # Short English names, in the criterion order of the template.
@@ -62,9 +64,7 @@ criterion_key <- tibble::tribble(
   group_by(sheet_no) |>
   mutate(criterion_no = row_number()) |>
   ungroup() |>
-  mutate(
-    criterion_id = str_c("s", sheet_no, "_", keyword)
-  )
+  mutate(criterion_id = str_c("s", sheet_no, "_", keyword))
 
 # Functions
 # Read one criterion sheet ---------------------------------------------
@@ -73,24 +73,56 @@ read_criterion_sheet <- function(path, sheet) {
   
   sheet_no <- str_extract(sheet, "^\\d{2}")
   
-  # Explicitly read A:G, including empty response columns.
-  # All columns are text to avoid inconsistent types across workbooks.
-  dat <- read_excel(
+  # CHANGED: detect layout from the header area (rows 1-5) of column G
+  header_g <- read_excel(
     path = path,
     sheet = sheet,
-    range = cell_limits(c(6, 1), c(NA, 7)),
-    col_names = c(
-      "criterion_de",
-      "criterion_en",
-      "clarity",
-      "applicable",
-      "workload",
-      "answer",
-      "comment"
+    range = cell_limits(c(1, 7), c(5, 7)),
+    col_names = FALSE,
+    col_types = "text"
+  )[[1]]
+  
+  has_compliance_workload <- any(
+    str_detect(
+      str_to_lower(header_g),
+      "workload do you expect|ensure compliance"
     ),
-    col_types = rep("text", 7),
-    trim_ws = TRUE
-  ) |>
+    na.rm = TRUE
+  )
+  
+  if (has_compliance_workload) {
+    # New layout: A:H
+    dat <- read_excel(
+      path = path,
+      sheet = sheet,
+      range = cell_limits(c(6, 1), c(NA, 8)),
+      col_names = c(
+        "criterion_de", "criterion_en", "clarity", "applicable",
+        "workload", "answer", "compliance_workload", "comment"
+      ),
+      col_types = rep("text", 8),
+      trim_ws = TRUE
+    )
+  } else {
+    # Old layout: A:G, comments in column G
+    dat <- read_excel(
+      path = path,
+      sheet = sheet,
+      range = cell_limits(c(6, 1), c(NA, 7)),
+      col_names = c(
+        "criterion_de", "criterion_en", "clarity", "applicable",
+        "workload", "answer", "comment"
+      ),
+      col_types = rep("text", 7),
+      trim_ws = TRUE
+    ) |>
+      mutate(
+        compliance_workload = NA_character_,
+        .before = "comment"
+      )
+  }
+  
+  dat <- dat |>
     filter(
       !is.na(criterion_en),
       str_trim(criterion_en) != ""
@@ -105,7 +137,6 @@ read_criterion_sheet <- function(path, sheet) {
     filter(.data$sheet_no == .env$sheet_no) |>
     nrow()
   
-  # Do not silently mislabel criteria if the template has changed.
   if (nrow(dat) != expected_n) {
     stop(
       "Unexpected number of criteria in '", basename(path),
@@ -116,14 +147,8 @@ read_criterion_sheet <- function(path, sheet) {
   }
   
   dat |>
-    left_join(
-      criterion_key,
-      by = c("sheet_no", "criterion_no")
-    )
+    left_join(criterion_key, by = c("sheet_no", "criterion_no"))
 }
-
-
-# Read one workbook ---------------------------------------------------
 
 read_workbook <- function(path) {
   
@@ -136,8 +161,7 @@ read_workbook <- function(path) {
   
   if (is.na(metadata[1, 1])) {
     stop(
-      "Filename does not match the expected pattern: ",
-      filename,
+      "Filename does not match the expected pattern: ", filename,
       "\nExpected: Consortium-ServiceCategory-Service-",
       "NFDI_Diensteportfolio_Kriterien_FeedbackForm-v0.9.xlsx",
       call. = FALSE
@@ -158,11 +182,8 @@ read_workbook <- function(path) {
     anyDuplicated(sheet_numbers) > 0L ||
     !setequal(sheet_numbers, sprintf("%02d", 1:15))
   ) {
-    stop(
-      "Expected exactly one sheet for each number 01–15 in: ",
-      filename,
-      call. = FALSE
-    )
+    stop("Expected exactly one sheet for each number 01–15 in: ",
+         filename, call. = FALSE)
   }
   
   map(sheets, \(sheet) read_criterion_sheet(path, sheet)) |>
@@ -176,87 +197,50 @@ read_workbook <- function(path) {
     )
 }
 
-
 # ======================================#
 # Workflow
-# Find and import all matching workbooks -------------------------------
-
 files <- list.files(
   path = input_dir,
   pattern = "\\.(xlsx|xlsm|xls)$",
   full.names = TRUE,
   ignore.case = TRUE
 )
-
-# Exclude Excel's temporary lock files.
 files <- files[!str_detect(basename(files), "^~\\$")]
 
-# Only import workbooks following the feedback-form naming convention.
-files <- files[
-  str_detect(
-    basename(files),
-    regex(filename_pattern, ignore_case = TRUE)
-  )
-]
 
 if (length(files) == 0L) {
   stop("No matching feedback workbooks found in: ", input_dir)
 }
 
-# One row per criterion per workbook; useful for analysis and checking.
+# Long format: one row per criterion per workbook
 feedback_long <- files |>
   map(read_workbook) |>
-  bind_rows() |> 
+  bind_rows() |>
   mutate(across(where(is.character), str_to_lower)) |>
-  mutate(across(
-    matches("_(clarity|applicable|workload|answer)$"),
-    ~ case_when(
-      str_trim(.x) %in% c("yes", "high")      ~ 1,
-      str_trim(.x) %in% c("no", "low")        ~ 0,
-      str_trim(.x) %in% c("partly", "medium") ~ 0.5,
-      str_trim(.x) == "not relevant"         ~ 88888,
-      TRUE                                  ~ NA_real_
-    )
-  ))
+  mutate(across(all_of(coded_cols), recode_answer))              # CHANGED
 
-
-# Reshape to one row per workbook/service ------------------------------
-
+# Wide format: one row per workbook/service
 feedback_wide <- files |>
   map(function(path) {
-    
     read_workbook(path) |>
       select(
-        source_file,
-        consortium,
-        servicecategory,
-        service,
+        source_file, consortium, servicecategory, service,
         criterion_id,
-        clarity,
-        applicable,
-        workload,
-        answer,
-        comment
+        clarity, applicable, workload,
+        compliance_workload,                                     # CHANGED
+        answer, comment
       ) |>
       pivot_wider(
-        id_cols = c(
-          source_file,
-          consortium,
-          servicecategory,
-          service
-        ),
+        id_cols = c(source_file, consortium, servicecategory, service),
         names_from = criterion_id,
         values_from = c(
-          clarity,
-          applicable,
-          workload,
-          answer,
-          comment
+          clarity, applicable, workload,
+          compliance_workload,                                   # CHANGED
+          answer, comment
         ),
         names_glue = "{criterion_id}_{.value}",
         names_vary = "slowest"
       )
-    
   }) |>
   bind_rows() |>
   mutate(across(where(is.character), str_to_lower)) |>
@@ -277,9 +261,7 @@ stopifnot(
 )
 
 # Save to csv file
+savefile <- paste0(input_dir, today(), "_OverviewNFDIPortfolioEvaluations.csv") 
 
-savefile <- paste0(today(),"_OverviewNFDIPortfolioEvaluations")
-
-feedback_wide |> 
-  write.csv2(savefile)
-
+feedback_wide |>
+  write_csv2(savefile,quote = "needed")                       

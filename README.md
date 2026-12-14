@@ -7,7 +7,7 @@ Imports Excel feedback forms from a directory and combines sheets 01–15 into o
 Name files as follows:
 
 ``` text
-Consortium-ServiceCategory-Service-NFDI_Diensteportfolio_Kriterien_FeedbackForm-v0.9.xlsx
+Consortium_ServiceCategory_Service_NFDI_Diensteportfolio_Kriterien_FeedbackForm-v0.9.xlsx
 ```
 
 Replace the first three components; leave the rest unchanged:
@@ -20,7 +20,6 @@ Replace the first three components; leave the rest unchanged:
 
 Naming rules:
 
-- Do not use hyphens within consortium or category names.
 - Use the category tokens exactly as listed below; spaces and slashes are replaced with underscores.
 - Service names may contain hyphens.
 - Submit one workbook per service, using one category token.
@@ -47,7 +46,7 @@ The categories below are taken from Table 5 of *White paper: Interim report refe
 For the consortium NFDI4Chem, category Databases, and an illustrative service named ExampleService:
 
 ``` text
-NFDI4Chem-Databases-ExampleService-NFDI_Diensteportfolio_Kriterien_FeedbackForm-v0.9.xlsx
+NFDI4Chem_Databases_ExampleService_NFDI_Diensteportfolio_Kriterien_FeedbackForm-v0.9.xlsx
 ```
 
 The imported metadata will be:
@@ -86,7 +85,8 @@ Example: `s01_maturity_clarity` contains the clarity response for the maturity c
 | `applicable` | D | Can the criterion be applied to the service? |
 | `workload` | E | Workload associated with the criterion |
 | `answer` | F | Is a discrete answer to the criterion already known? |
-| `comment` | G | Free-text comment; not numerically recoded |
+| `compliance_workload` | G | Workload associated with asssuring continued compliance with this criterion|
+| `comment` | H | Free-text comment; not numerically recoded |
 
 ## Numeric codes
 
@@ -103,6 +103,8 @@ Response fields are converted to lowercase, trimmed, and recoded as follows:
 - Numeric recoding applies only to `clarity`, `applicable`, `workload`, and `answer`. Comments remain text.
 - `88888` is a special code, not a score. Exclude it from numerical summaries such as means.
 - For workload variables, higher values indicate greater workload, not a more favourable assessment.
+- For analysis the values of the workload variables might need to be inverted - so that the positively connotated "yes" corresponds to the equally positively connotated "low" in workload.
+
 
 ## Usage and assumptions
 

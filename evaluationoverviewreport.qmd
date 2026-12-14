@@ -1,0 +1,250 @@
+---
+title: "NFDI Portfolio Criteria – Evaluation Results"
+author:
+  - name: Bernhard Miller
+  - name: TF-Services
+date: today
+date-format: "D MMMM YYYY"
+format:
+  pdf:
+    pdf-engine: xelatex
+    fontfamily: FiraSans
+    fontfamilyoptions: sfdefault
+    toc: true
+    papersize: a4
+    geometry:
+      - margin=2cm
+    colorlinks: true
+    fig-pos: "H"
+    fig-width: 6.5
+    fig-dpi: 200
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r setup}
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(readr)
+library(purrr)
+library(ggplot2)
+library(forcats)
+library(scales)
+library(systemfonts)
+library(ragg)
+
+col_pos <- "#A3C717"   # agreement / positive / low effort
+col_neg <- "#E7324C"   # disagreement / negative / high effort
+
+# Fonts: Fira Sans must be installed on the rendering machine
+if (nrow(systemfonts::match_fonts("FiraSans")) == 0) {
+  warning("Fira not found; ggplot will fall back to the default font.")
+}
+knitr::opts_chunk$set(dev = "ragg_png")
+
+dim_labels <- c(
+  clarity             = "Clarity",
+  applicable          = "Applicability",
+  workload            = "Workload (inverted)",
+  compliance_workload = "Compliance workload (inverted)",
+  answer              = "Answer readiness"
+)
+
+# Sheet names (from the Excel template, title in cell A1 of each sheet)
+sheet_names <- tibble::tribble(
+  ~sheet, ~sheet_name,
+  "s01", "Technische Reife und zeitgemäße Implementierung",
+  "s02", "Robustheit und Betriebsstabilität",
+  "s03", "Informationssicherheit",
+  "s04", "Verantwortlichkeiten",
+  "s05", "Einhaltung des Datenschutzes",
+  "s06", "Service Desk und Support",
+  "s07", "Usability und Barrierefreiheit",
+  "s08", "Dokumentation",
+  "s09", "Trainingsangebote",
+  "s10", "Interoperabilität",
+  "s11", "Zweck und Nutzen",
+  "s12", "Nutzung und Akzeptanz",
+  "s13", "Nationale Bedeutung und Bezug zur NFDI",
+  "s14", "Open Source",
+  "s15", "Non-Profit-Prinzip"
+) |>
+  mutate(sheet_label = paste0(str_remove(sheet, "^s"), " ", sheet_name))
+
+# Convert answers to a 0-1 scale (1 = positive). Numeric input is kept as is.
+to_num <- function(x) {
+  if (is.numeric(x)) return(x)
+  x <- str_to_lower(str_trim(as.character(x)))
+  case_when(
+    x %in% c("yes", "ja", "high", "heavy", "hoch", "1") ~ 1,
+    x %in% c("partly", "teilweise", "medium", "mittel", "0.5", "0,5") ~ 0.5,
+    x %in% c("no", "nein", "low", "niedrig", "gering", "0") ~ 0,
+    TRUE ~ suppressWarnings(as.numeric(str_replace(x, ",", ".")))
+  )
+}
+
+# Import; recode 88888 to missing across all variables
+
+input_dir <- "C:/Users/millerbd/GESIS-Box/KonsortSWD/NFDI e.V/Portfolio/Portfolio-Criteria-Evaluation/"
+
+most_recent_file <- "2026-12-10_OverviewNFDIPortfolioEvaluations.csv"
+
+data_file <- paste0(input_dir,most_recent_file)
+
+raw <- read_csv2(data_file, col_types = cols(.default = col_character()),
+                 show_col_types = FALSE) |>
+  mutate(across(everything(),
+                ~ if_else(str_trim(.x) %in% c("88888", "88.888", "88,888"),
+                          NA_character_, .x)))
+
+raw <- raw |>
+  mutate(
+    servicecategory = if_else(is.na(servicecategory) | str_trim(servicecategory) == "",
+                              "uncategorized", servicecategory),
+    consortium = if_else(is.na(consortium) | str_trim(consortium) == "",
+                         "unknown", consortium)
+  )
+
+# Long format: one row per service x criterion x dimension
+long <- raw |>
+  mutate(row_id = row_number()) |>
+  select(row_id, source_file, consortium, servicecategory, service,
+         matches("^s\\d{2}_"), -ends_with("_comment")) |>
+  pivot_longer(matches("^s\\d{2}_"), names_to = "var", values_to = "value") |>
+  mutate(
+    sheet     = str_extract(var, "^s\\d{2}"),
+    dimension = str_extract(var, "(compliance_workload|workload|clarity|applicable|answer)$"),
+    criterion = str_remove(var, "^s\\d{2}_") |>
+      str_remove("_(compliance_workload|workload|clarity|applicable|answer)$"),
+    value     = to_num(value),
+    # invert workload variables: 0 -> 1, 1 -> 0
+    value     = if_else(dimension %in% c("workload", "compliance_workload"), 1 - value, value),
+    dimension = factor(dimension, levels = names(dim_labels), labels = dim_labels)
+  ) |>
+  filter(!is.na(dimension)) |>
+  left_join(sheet_names, by = "sheet") |>
+  mutate(
+    sheet_label = coalesce(sheet_label, sheet),
+    sheet_label = factor(sheet_label, levels = unique(c(sheet_names$sheet_label, sheet_label)))
+  )
+
+sheets_present <- sheet_names |> filter(sheet %in% unique(long$sheet))
+
+# Mean per sheet x dimension for a subset of the long data
+sheet_means <- function(d) {
+  d |>
+    group_by(sheet, sheet_label, dimension) |>
+    summarise(mean = mean(value, na.rm = TRUE), n = sum(!is.na(value)), .groups = "drop") |>
+    mutate(mean = if_else(is.nan(mean), NA_real_, mean))
+}
+
+heat_theme <- theme_minimal(base_size = 10, base_family = "FiraSans") +
+  theme(panel.grid = element_blank(),
+        axis.text.x = element_text(angle = 30, hjust = 1),
+        axis.title = element_blank())
+
+heat_scale <- scale_fill_gradient(low = col_neg, high = col_pos, limits = c(0, 1),
+                                  na.value = "grey90", name = "Mean")
+
+heatmap_plot <- function(d, x, y, title = NULL) {
+  ggplot(d, aes(x = {{ x }}, y = {{ y }}, fill = mean)) +
+    geom_tile(colour = "white", linewidth = 0.6) +
+    geom_text(aes(label = if_else(is.na(mean), "", sprintf("%.2f", mean))),
+              size = 3, family = "FiraSans") +
+    scale_y_discrete(labels = label_wrap(35)) +
+    heat_scale + labs(title = title) + heat_theme
+}
+
+# Summary numbers
+n_consortia <- n_distinct(raw$consortium)
+tested <- long |>
+  group_by(row_id, service, servicecategory) |>
+  summarise(any_answer = any(!is.na(value)), .groups = "drop") |>
+  filter(any_answer)
+n_services <- nrow(tested)
+cat_dist <- tested |> count(servicecategory, sort = TRUE)
+cat_text <- paste0(cat_dist$servicecategory, " (", cat_dist$n, ")", collapse = ", ")
+```
+
+# 1 Overview
+
+**Data collection.** The evaluation of the portfolio criteria aims to identify potential practical problems when applying them. Consortia and / or their service providers evaluate the criteria. This standardized evaluation is a lightweight - and therefore not based on clear definitions of the relevant criteria. The main intention behind this approach was  to obtain a broad range of analyzable results that is easy to communicate and understand. Each consortium can complement it with other forms of assessment (see below).
+
+The purpose is to evaluate how clear and practicable the criteria are, not whether a service already meets them. The 59 criteria in 15 thematic groups are based on the NFDI Service Portfolio Guide (draft v0.9). Each criterion was assessed from the service's perspective for clarity, applicability, workload, answer readiness and workload for compliance (plus optional comments). Together, these distinguish unclear wording, limited applicability, high effort and missing information.
+
+**Data summary.** `r n_consortia` consortia submitted standardized evaluations. `r n_services` services tested the criteria. Services are ditributed across service categories as follows: `r cat_text`.
+
+**Manual submissions / Omissions** Separate, non-standardized tests were submitted by NFDI4Biodiversity, NFDI4Bioimage, NFDI4Cat, and NFDIMatwerk. NFDI4Chem complemented their standardized responses by a comment document. One service by NFDI4Health (Health Study Hub) was submitted in a (inadvertedly) modified Excel and was therefore excluded from the overview). 
+
+
+**Visualization.** The results are visualized using "heatmaps". Each cell is the mean of all answers in a category of criteria. All services therefore enter with the same weight / effect on the results. Green means full agreement, a positive evaluation or low effort. Red means complete disagreement, a negative assessment or high effort. For this purpose, workload variables were inverted (0 → 1, 1 → 0) so that the colour scale is consistent. Grey cells have no data.
+
+**Interpreting the results.** The heatmaps show where the criteria raised difficulties, not why. A low score can lead to different conclusions. It may indicate an insufficiently described criterion, for example one with redundant or ambiguous wording, such as "the software should be stable". A low score can equally mean that a criterion raises questions, as it is meant to (!), but remains sound in principle. Here the open question is mostly relevant to the service, e.g. when a provider does not yet know how to comply with the GDPR. The quantitative results are therefore a starting point for discussion and need to be read together with the comments and the non-standardized evaluations.
+*Please note*: 1) since we only added the "*workload for compliance*" question about a week after the initial launch, several services have not entered that information. 2) For the purposes of this report "not-applicable" was recoded to "missing" (NA). 
+
+## Overview across all categories
+
+```{r overview-compact}
+#| fig-height: 4.2
+sheet_means(long) |>
+  heatmap_plot(dimension, fct_rev(sheet_label))
+```
+
+## Overview per category of criteria
+
+```{r overview-sheets}
+#| results: asis
+#| fig-height: 4
+for (i in seq_len(nrow(sheets_present))) {
+  s  <- sheets_present$sheet[i]
+  lb <- sheets_present$sheet_label[i]
+  cat("\n\n### ", lb, "\n\n", sep = "")
+  p <- long |>
+    filter(sheet == s) |>
+    group_by(criterion, dimension) |>
+    summarise(mean = mean(value, na.rm = TRUE), .groups = "drop") |>
+    mutate(mean = if_else(is.nan(mean), NA_real_, mean)) |>
+    heatmap_plot(dimension, fct_rev(factor(criterion)), title = lb)
+  print(p)
+}
+```
+
+# 2 Services by category
+
+Services are grouped by service category (Amelung, et al. 2023); services without a provided category (1) are shown as "uncategorized". Each heatmap shows the mean answer per sheet and dimension across all services of that category. The colour code is the same as above: green means agreement, a positive evaluation or low effort, and red means disagreement, a negative assessment or high effort.
+
+```{r by-category}
+#| results: asis
+#| fig-height: 5
+for (cat_i in sort(unique(long$servicecategory))) {
+  d <- long |> filter(servicecategory == cat_i)
+  cat("\n\n## ", cat_i, " (", n_distinct(d$row_id), " services)\n\n", sep = "")
+  p <- sheet_means(d) |>
+    heatmap_plot(dimension, fct_rev(sheet_label))
+  print(p)
+}
+```
+
+# 3 Services by consortium
+
+Services are grouped by consortium. Each heatmap shows the mean answer per sheet and dimension across all services of that consortium, using the same colour code as above.
+
+```{r by-consortium}
+#| results: asis
+#| fig-height: 5
+for (con in sort(unique(long$consortium))) {
+  d <- long |> filter(consortium == con)
+  cat("\n\n## ", con, " (", n_distinct(d$row_id), " services)\n\n", sep = "")
+  p <- sheet_means(d) |>
+    heatmap_plot(dimension, fct_rev(sheet_label))
+  print(p)
+}
+```
+
+# 4 References
+
+Amelung, L., Anthofer, V., Danabalan, R., Demandt, É., Ebert, B., Elschner, E., Espinoza, S., Eufinger, J., Fuchsloch, S., Götz, B., Henzen, C., Hunold, J., Idda, T., Jansen, L., Krieger, U., Rodrigues, C. M., Meister, M., Miller, B., Pittroff, S., . . . Zinke, W. (2023). *White paper: Interim report reference*. Zenodo. <https://doi.org/10.5281/zenodo.10101412>
+
